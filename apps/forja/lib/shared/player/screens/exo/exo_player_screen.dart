@@ -385,6 +385,7 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
         mediaStarted: _playbackStartedNotified && !_hasError,
         hideChrome: () {
           _hideTimer?.cancel();
+          PlayerBackExitGate.cancelExitArmExpiry();
           setState(() {
             _showControls = false;
             _escapeExitArmed = false;
@@ -394,6 +395,10 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
         armExit: () {
           if (!mounted || _disposed) return;
           setState(() => _escapeExitArmed = true);
+        },
+        onExitArmExpired: () {
+          if (!mounted || _disposed || !_escapeExitArmed) return;
+          setState(() => _escapeExitArmed = false);
         },
       );
     });
@@ -1206,7 +1211,10 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
   void _toggleControls() {
     setState(() {
       _showControls = !_showControls;
-      if (_showControls) _escapeExitArmed = false;
+      if (_showControls) {
+        PlayerBackExitGate.cancelExitArmExpiry();
+        _escapeExitArmed = false;
+      }
     });
     if (_showControls) {
       _syncChromeHideTimer();
@@ -1430,6 +1438,7 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
 
   void _revealChrome() {
     if (!_showControls || _escapeExitArmed) {
+      PlayerBackExitGate.cancelExitArmExpiry();
       setState(() {
         _showControls = true;
         _escapeExitArmed = false;
@@ -1463,6 +1472,7 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
         _startHideTimer();
         return;
       }
+      PlayerBackExitGate.cancelExitArmExpiry();
       setState(() {
         _showControls = false;
         _escapeExitArmed = false;

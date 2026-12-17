@@ -54,4 +54,5 @@ Left from Play → `nav-home` is intentional hero-edge policy — not part of th
 ## Links
 
 - Related stutter: [139](../139-[open]-android-tv-shell-focus-chrome-stutter.md), [157](../157-[open]-android-tv-ken-burns-hero-stutter.md)
+- Related details LMK (trailer prefetch fan-out): [535](535-[fixed]-android-tv-details-trailer-prefetch-lmk.md)
 - Feature: [tmdb-details](../../features/movies-tv/tmdb-details.md)

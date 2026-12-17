@@ -177,6 +177,50 @@ void main() {
     );
   });
 
+  test('consumeChromeOrExit: armed expires after exitArmWindow', () async {
+    var armed = false;
+    var expired = 0;
+    expect(
+      PlayerBackExitGate.consumeChromeOrExit(
+        chromeVisible: false,
+        mediaStarted: true,
+        hideChrome: () {},
+        exitArmed: armed,
+        armExit: () => armed = true,
+        onExitArmExpired: () {
+          expired++;
+          armed = false;
+        },
+      ),
+      isTrue,
+    );
+    expect(armed, isTrue);
+
+    await Future<void>.delayed(
+      PlayerBackExitGate.exitArmWindow + const Duration(milliseconds: 50),
+    );
+    expect(expired, 1);
+    expect(armed, isFalse);
+
+    // After expiry, Back re-arms instead of leaving.
+    expect(
+      PlayerBackExitGate.consumeChromeOrExit(
+        chromeVisible: false,
+        mediaStarted: true,
+        hideChrome: () {},
+        exitArmed: armed,
+        armExit: () => armed = true,
+        onExitArmExpired: () {
+          expired++;
+          armed = false;
+        },
+      ),
+      isTrue,
+    );
+    expect(armed, isTrue);
+    PlayerBackExitGate.cancelExitArmExpiry();
+  });
+
   testWidgets('TV Back while loading: single press exits the player', (
     tester,
   ) async {

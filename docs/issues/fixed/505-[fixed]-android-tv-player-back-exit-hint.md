@@ -49,4 +49,5 @@ RFC-122 `R122-C02` removed the arm / toast step from `PlayerBackExitGate.consume
 
 - [RFC-122](../../rfc/122-[draft]-android-tv-remote-ux.md) — `R122-C15` restores arm after `R122-C02`
 - [Issue 119](../119-[open]-android-tv-double-back-exit.md) — shell quit toast (separate)
+- [Issue 534](534-[fixed]-android-tv-player-back-exit-arm-timeout.md) — arm hint times out after 2s
 - Changelog 1.5.21 — original “Press again to exit” player arm

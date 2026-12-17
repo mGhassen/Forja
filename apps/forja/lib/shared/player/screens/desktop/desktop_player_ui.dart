@@ -17,9 +17,14 @@ mixin _DesktopPlayerUi
   void _armEscapeExit() {
     if (!mounted) return;
     setState(() => _s._escapeExitArmed = true);
+    PlayerBackExitGate.scheduleExitArmExpiry(() {
+      if (!mounted || _s._disposed || !_s._escapeExitArmed) return;
+      setState(() => _s._escapeExitArmed = false);
+    });
   }
 
   void _revealChrome({bool armHideTimer = true}) {
+    PlayerBackExitGate.cancelExitArmExpiry();
     _s._escapeExitArmed = false;
     _s._escapeHandledAt = null;
     if (!_s._showControls) {
@@ -43,6 +48,7 @@ mixin _DesktopPlayerUi
     );
     _s._lastHoverPos = null;
     if (!armEscape) {
+      PlayerBackExitGate.cancelExitArmExpiry();
       _s._escapeExitArmed = false;
     }
     if (!_s._showControls) return;
@@ -108,6 +114,7 @@ mixin _DesktopPlayerUi
       );
       await DesktopWindowGeometry.exitFullscreen();
       if (!mounted || _s._disposed) return;
+      PlayerBackExitGate.cancelExitArmExpiry();
       setState(() {
         _s._isFullscreen = false;
         _s._escapeExitArmed = false;
@@ -123,6 +130,7 @@ mixin _DesktopPlayerUi
     if (!mounted || _s._disposed) return;
     if (miniOn) {
       debugPrint('[DesktopPlayer] Escape → in-app mini (no arm)');
+      PlayerBackExitGate.cancelExitArmExpiry();
       _s._escapeExitArmed = false;
       await InAppMiniPlayerController.instance.enter();
       if (mounted && !_s._disposed) setState(() {});
@@ -137,6 +145,7 @@ mixin _DesktopPlayerUi
       return;
     }
     debugPrint('[DesktopPlayer] Escape → confirm (armed=true)');
+    PlayerBackExitGate.cancelExitArmExpiry();
     _s._escapeExitArmed = false;
     await _exitPlayer();
   }
@@ -161,6 +170,7 @@ mixin _DesktopPlayerUi
 
   void onEnteredMini() {
     if (!mounted || _s._disposed) return;
+    PlayerBackExitGate.cancelExitArmExpiry();
     setState(() {
       _s._showControls = false;
       _s._escapeExitArmed = false;
@@ -343,6 +353,7 @@ mixin _DesktopPlayerUi
   @override
   void onWindowLeaveFullScreen() {
     if (!mounted || _s._disposed) return;
+    PlayerBackExitGate.cancelExitArmExpiry();
     setState(() {
       _s._isFullscreen = false;
       _s._escapeExitArmed = false;
@@ -458,6 +469,7 @@ mixin _DesktopPlayerUi
     // Escape uses local [_handleEscapeKey] — force path skips overlay-only return.
     if (!_s._bypassEscapeArm && dismissAnyPlayerChromeOverlay()) return;
     _s._bypassEscapeArm = false;
+    PlayerBackExitGate.cancelExitArmExpiry();
     _s._escapeExitArmed = false;
     _s._escapeHandledAt = null;
     _s._exitInProgress = true;

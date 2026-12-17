@@ -19,4 +19,15 @@ void main() {
       isFalse,
     );
   });
+
+  test('takePrefetchIds caps at defaultPrefetchLimit', () {
+    expect(YoutubeStreamService.defaultPrefetchLimit, 1);
+    expect(YoutubeStreamService.maxConcurrentResolves, 1);
+    expect(YoutubeStreamService.takePrefetchIds(['a', '', 'b', 'c']), ['a']);
+    expect(YoutubeStreamService.takePrefetchIds(['a', 'b', 'c'], limit: 2), [
+      'a',
+      'b',
+    ]);
+    expect(YoutubeStreamService.takePrefetchIds(['', ''], limit: 3), isEmpty);
+  });
 }

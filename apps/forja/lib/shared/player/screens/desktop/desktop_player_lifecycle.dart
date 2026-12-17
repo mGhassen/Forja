@@ -40,6 +40,10 @@ mixin _DesktopPlayerLifecycle
           if (!mounted || _s._disposed) return;
           setState(() => _s._escapeExitArmed = true);
         },
+        onExitArmExpired: () {
+          if (!mounted || _s._disposed || !_s._escapeExitArmed) return;
+          setState(() => _s._escapeExitArmed = false);
+        },
       );
     });
     PlayerBackExitGate.setForceExitPlayer(_s._forceLeavePlayer);

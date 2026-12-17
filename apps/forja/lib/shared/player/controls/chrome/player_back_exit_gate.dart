@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:forja/shell/bus/shell_bus.dart';
 
@@ -15,6 +17,7 @@ abstract final class PlayerBackExitGate {
   static bool _listening = false;
   static DateTime? _lastStayAt;
   static bool _exitCommitted = false;
+  static Timer? _exitArmTimer;
 
   /// Desktop player HardwareKeyboard already consumed Escape this pulse —
   /// Shortcuts [_EscapeIntent] must not arm/exit again on the same key.
@@ -25,6 +28,9 @@ abstract final class PlayerBackExitGate {
   /// exceed 80ms under MediaKit load; a short window lets hide+arm then exit
   /// on the same physical Back.
   static const _stayTwinWindow = Duration(milliseconds: 400);
+
+  /// Second Back / Esc must arrive within this window (same as shell TV quit).
+  static const Duration exitArmWindow = Duration(seconds: 2);
 
   /// True after a Back that is ready to exit the player — next Back may skip
   /// the shell debounce window. Stay steps (hide chrome) must leave this false
@@ -43,7 +49,23 @@ abstract final class PlayerBackExitGate {
         _lastStayAt = null;
         _exitCommitted = false;
         _playerEscapeHandledAt = null;
+        cancelExitArmExpiry();
       }
+    });
+  }
+
+  /// Clears a pending "Press again to exit" expiry (chrome reveal, leave, …).
+  static void cancelExitArmExpiry() {
+    _exitArmTimer?.cancel();
+    _exitArmTimer = null;
+  }
+
+  /// After [exitArmWindow], runs [onExpired] once (hint + armed flag clear).
+  static void scheduleExitArmExpiry(VoidCallback onExpired) {
+    cancelExitArmExpiry();
+    _exitArmTimer = Timer(exitArmWindow, () {
+      _exitArmTimer = null;
+      onExpired();
     });
   }
 
@@ -172,7 +194,8 @@ abstract final class PlayerBackExitGate {
   /// terminal failure screen (sources exhausted, "Failed to stream"). Surfaces
   /// pass `startedOnce && !terminalFailure`. False → leave now. Chrome up →
   /// hide only. Chrome down + [armExit] wired and not [exitArmed] → arm and
-  /// stay. Chrome down + armed (or no [armExit]) → leave.
+  /// stay (expires after [exitArmWindow] via [onExitArmExpired]). Chrome down
+  /// + armed (or no [armExit]) → leave.
   ///
   /// Return `true` to keep the player open.
   static bool consumeChromeOrExit({
@@ -181,21 +204,31 @@ abstract final class PlayerBackExitGate {
     required VoidCallback hideChrome,
     bool exitArmed = false,
     VoidCallback? armExit,
+    VoidCallback? onExitArmExpired,
   }) {
-    if (!mediaStarted) return false;
+    if (!mediaStarted) {
+      cancelExitArmExpiry();
+      return false;
+    }
     if (chromeVisible) {
+      cancelExitArmExpiry();
       hideChrome();
       return true;
     }
     if (armExit != null && !exitArmed) {
       armExit();
+      if (onExitArmExpired != null) {
+        scheduleExitArmExpiry(onExitArmExpired);
+      }
       return true;
     }
+    cancelExitArmExpiry();
     return false;
   }
 
   /// Test-only.
   static void resetForTest() {
+    cancelExitArmExpiry();
     _tryFocusBack = null;
     _tryConsumePlayerOverlay = null;
     _forceExitPlayer = null;

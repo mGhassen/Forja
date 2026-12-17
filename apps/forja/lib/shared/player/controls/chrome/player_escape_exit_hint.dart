@@ -3,7 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:forja_foundation/tokens/forja_shell_tokens.dart';
 import 'package:forja_foundation/widgets/chrome/shell_paint_scope.dart';
 
-/// Top-right toast while exit is armed (second Back / Esc leaves).
+/// Top-right toast while exit is armed (second Back / Esc leaves; ~2s).
 class PlayerEscapeExitHint extends StatelessWidget {
   const PlayerEscapeExitHint({super.key, this.message});
 

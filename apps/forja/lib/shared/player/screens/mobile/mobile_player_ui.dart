@@ -9,6 +9,7 @@ mixin _MobilePlayerUi on ConsumerState<MobilePlayerScreen> {
 
   void _revealChrome() {
     if (!_s._showControls || _s._escapeExitArmed) {
+      PlayerBackExitGate.cancelExitArmExpiry();
       setState(() {
         _s._showControls = true;
         _s._escapeExitArmed = false;
@@ -51,6 +52,7 @@ mixin _MobilePlayerUi on ConsumerState<MobilePlayerScreen> {
           _startHideTimer();
           return;
         }
+        PlayerBackExitGate.cancelExitArmExpiry();
         setState(() {
           _s._showControls = false;
           _s._escapeExitArmed = false;
@@ -106,7 +108,10 @@ mixin _MobilePlayerUi on ConsumerState<MobilePlayerScreen> {
   void _toggleControls() {
     setState(() {
       _s._showControls = !_s._showControls;
-      if (_s._showControls) _s._escapeExitArmed = false;
+      if (_s._showControls) {
+        PlayerBackExitGate.cancelExitArmExpiry();
+        _s._escapeExitArmed = false;
+      }
     });
     if (_s._showControls) {
       _startHideTimer();

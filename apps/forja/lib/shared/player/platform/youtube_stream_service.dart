@@ -114,14 +114,26 @@ class YoutubeStreamService {
   YoutubeStreamService._();
 
   static const int defaultMaxHeight = 1080;
+
+  /// Warm at most this many trailer ids on details mount.
+  /// Unbounded prefetch spawned one Isolate per id and LMK'd leanback (issue 535).
+  static const int defaultPrefetchLimit = 1;
+
+  /// Cap concurrent stream-resolve Isolate.run calls (open / quality / prefetch).
+  /// Caption Isolate.run is separate.
+  static const int maxConcurrentResolves = 1;
+
   static const Duration _resolveCacheTtl = Duration(minutes: 10);
 
   static final Map<String, _ResolvedCacheEntry> _resolveCache = {};
   static final Map<String, Future<YoutubeResolvedStreams?>> _resolveInFlight =
       {};
-  static final Map<String, Future<List<YoutubeCaptionTrack>>> _captionsInFlight =
-      {};
+  static final Map<String, Future<List<YoutubeCaptionTrack>>>
+  _captionsInFlight = {};
   static final Set<String> _geoblockedVideoIds = {};
+
+  static int _activeResolves = 0;
+  static final List<Completer<void>> _resolveWaiters = [];
 
   /// Bumps when a video is marked / cleared as geo-blocked (details trailer cards).
   static final ValueNotifier<int> geoblockEpoch = ValueNotifier(0);
@@ -149,13 +161,59 @@ class YoutubeStreamService {
   }
 
   /// Warm the resolve cache for upcoming trailer opens (no captions / metadata).
-  static void prefetch(Iterable<String> videoIds, {int limit = 3}) {
-    var n = 0;
+  ///
+  /// Never fan out past [defaultPrefetchLimit] — details paint must not share
+  /// fate with trailer resolve. Remaining ids resolve on open.
+  static void prefetch(
+    Iterable<String> videoIds, {
+    int limit = defaultPrefetchLimit,
+  }) {
+    for (final id in takePrefetchIds(videoIds, limit: limit)) {
+      unawaited(resolveStreams(id));
+    }
+  }
+
+  /// First non-empty ids up to [limit] (prefetch policy helper).
+  @visibleForTesting
+  static List<String> takePrefetchIds(
+    Iterable<String> videoIds, {
+    int limit = defaultPrefetchLimit,
+  }) {
+    final capped = limit < 0 ? 0 : limit;
+    final out = <String>[];
     for (final id in videoIds) {
       if (id.isEmpty) continue;
-      if (n >= limit) break;
-      n++;
-      unawaited(resolveStreams(id));
+      if (out.length >= capped) break;
+      out.add(id);
+    }
+    return out;
+  }
+
+  static Future<void> _acquireResolveSlot() async {
+    if (_activeResolves < maxConcurrentResolves) {
+      _activeResolves++;
+      return;
+    }
+    final waiter = Completer<void>();
+    _resolveWaiters.add(waiter);
+    await waiter.future;
+    // Slot transferred from the releaser — do not bump _activeResolves again.
+  }
+
+  static void _releaseResolveSlot() {
+    if (_resolveWaiters.isNotEmpty) {
+      _resolveWaiters.removeAt(0).complete();
+      return;
+    }
+    if (_activeResolves > 0) _activeResolves--;
+  }
+
+  static Future<T> _withResolveSlot<T>(Future<T> Function() run) async {
+    await _acquireResolveSlot();
+    try {
+      return await run();
+    } finally {
+      _releaseResolveSlot();
     }
   }
 
@@ -235,14 +293,16 @@ class YoutubeStreamService {
   }) async {
     final maxHeight = maxHeightOverride ?? defaultMaxHeight;
     try {
-      final streams = await Isolate.run(() {
-        installLegacyAndroidTlsTrust();
-        return _resolveStreamsBlocking(
-          videoId,
-          maxHeight,
-          withCaptions,
-          withMetadata,
-        );
+      final streams = await _withResolveSlot(() {
+        return Isolate.run(() {
+          installLegacyAndroidTlsTrust();
+          return _resolveStreamsBlocking(
+            videoId,
+            maxHeight,
+            withCaptions,
+            withMetadata,
+          );
+        });
       });
       if (streams != null) {
         _setGeoblocked(videoId, false);
@@ -254,7 +314,10 @@ class YoutubeStreamService {
           maxHeightOverride,
           withCaptions: withCaptions,
           withMetadata: withMetadata,
-        )] = _ResolvedCacheEntry(streams, DateTime.now());
+        )] = _ResolvedCacheEntry(
+          streams,
+          DateTime.now(),
+        );
       }
       return streams;
     } catch (e) {
@@ -343,19 +406,19 @@ class YoutubeStreamService {
         }
       }
       if (manifest == null) {
-        throw lastError ??
-            StateError('No YouTube streams for $videoId');
+        throw lastError ?? StateError('No YouTube streams for $videoId');
       }
 
       final muxed = manifest.muxed.toList()
         ..sort(
-          (a, b) =>
-              b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
+          (a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
         );
-      final muxedMp4 =
-          muxed.where((s) => s.container.name.toLowerCase() == 'mp4');
-      final bestMuxedStream =
-          muxedMp4.isNotEmpty ? muxedMp4.first : (muxed.isNotEmpty ? muxed.first : null);
+      final muxedMp4 = muxed.where(
+        (s) => s.container.name.toLowerCase() == 'mp4',
+      );
+      final bestMuxedStream = muxedMp4.isNotEmpty
+          ? muxedMp4.first
+          : (muxed.isNotEmpty ? muxed.first : null);
       final bestMuxed = bestMuxedStream?.url.toString();
       final bestMuxedHeight = bestMuxedStream?.videoResolution.height;
 
@@ -377,8 +440,9 @@ class YoutubeStreamService {
           .toList();
       if (videoOnly.isNotEmpty && audioStreams.isNotEmpty) {
         videoOnly.sort((a, b) {
-          final byHeight =
-              b.videoResolution.height.compareTo(a.videoResolution.height);
+          final byHeight = b.videoResolution.height.compareTo(
+            a.videoResolution.height,
+          );
           if (byHeight != 0) return byHeight;
           final aAvc = isAvc(a.videoCodec);
           final bAvc = isAvc(b.videoCodec);
@@ -394,8 +458,7 @@ class YoutubeStreamService {
         }
 
         audioStreams.sort(
-          (a, b) =>
-              b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
+          (a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
         );
         audioUrl = audioStreams.first.url.toString();
       }
@@ -407,10 +470,10 @@ class YoutubeStreamService {
         playUrl = bestMuxed;
         playHeight = bestMuxedHeight;
       } else if (qualities.isNotEmpty) {
-        final atOrBelow =
-            qualities.where((q) => q.height <= maxHeight).toList();
-        final pick =
-            atOrBelow.isNotEmpty ? atOrBelow.first : qualities.last;
+        final atOrBelow = qualities
+            .where((q) => q.height <= maxHeight)
+            .toList();
+        final pick = atOrBelow.isNotEmpty ? atOrBelow.first : qualities.last;
         playUrl = pick.videoUrl;
         playHeight = pick.height;
       }

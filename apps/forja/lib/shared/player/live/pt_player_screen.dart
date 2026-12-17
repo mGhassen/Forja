@@ -1226,6 +1226,7 @@ class _PtPlayerScreenState extends ConsumerState<PtPlayerScreen>
         mediaStarted: _sessionHadFrame,
         hideChrome: () {
           _hideControlsTimer?.cancel();
+          PlayerBackExitGate.cancelExitArmExpiry();
           setState(() {
             _controlsVisible = false;
             _escapeExitArmed = false;
@@ -1235,6 +1236,10 @@ class _PtPlayerScreenState extends ConsumerState<PtPlayerScreen>
         armExit: () {
           if (_disposed || !mounted) return;
           setState(() => _escapeExitArmed = true);
+        },
+        onExitArmExpired: () {
+          if (_disposed || !mounted || !_escapeExitArmed) return;
+          setState(() => _escapeExitArmed = false);
         },
       );
     });

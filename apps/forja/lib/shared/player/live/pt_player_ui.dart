@@ -936,6 +936,7 @@ mixin _PtPlayerUi on ConsumerState<PtPlayerScreen> {
     if (!mounted || _s._disposed) return;
     if (miniOn) {
       debugPrint('[PortalPlayer] Escape → in-app mini (no arm)');
+      PlayerBackExitGate.cancelExitArmExpiry();
       _s._escapeExitArmed = false;
       await InAppMiniPlayerController.instance.enter();
       if (mounted && !_s._disposed) setState(() {});
@@ -944,9 +945,14 @@ mixin _PtPlayerUi on ConsumerState<PtPlayerScreen> {
     if (!_s._escapeExitArmed) {
       debugPrint('[PortalPlayer] Escape → arm only');
       setState(() => _s._escapeExitArmed = true);
+      PlayerBackExitGate.scheduleExitArmExpiry(() {
+        if (!mounted || _s._disposed || !_s._escapeExitArmed) return;
+        setState(() => _s._escapeExitArmed = false);
+      });
       return;
     }
     debugPrint('[PortalPlayer] Escape → confirm');
+    PlayerBackExitGate.cancelExitArmExpiry();
     _s._escapeExitArmed = false;
     await _s._exitIptvPlayer();
   }
@@ -965,6 +971,7 @@ mixin _PtPlayerUi on ConsumerState<PtPlayerScreen> {
 
   void onEnteredMini() {
     if (!mounted || _s._disposed) return;
+    PlayerBackExitGate.cancelExitArmExpiry();
     setState(() {
       _s._controlsVisible = false;
       _s._guideVisible = false;

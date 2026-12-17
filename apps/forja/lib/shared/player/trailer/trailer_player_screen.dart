@@ -211,6 +211,7 @@ class _TrailerPlayerScreenState extends State<TrailerPlayerScreen>
         mediaStarted: _sessionHadFrame,
         hideChrome: () {
           _hideTimer?.cancel();
+          PlayerBackExitGate.cancelExitArmExpiry();
           setState(() {
             _showControls = false;
             _escapeExitArmed = false;
@@ -220,6 +221,10 @@ class _TrailerPlayerScreenState extends State<TrailerPlayerScreen>
         armExit: () {
           if (!mounted) return;
           setState(() => _escapeExitArmed = true);
+        },
+        onExitArmExpired: () {
+          if (!mounted || !_escapeExitArmed) return;
+          setState(() => _escapeExitArmed = false);
         },
       );
     });
