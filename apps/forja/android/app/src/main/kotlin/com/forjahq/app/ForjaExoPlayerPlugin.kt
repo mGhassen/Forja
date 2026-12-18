@@ -165,6 +165,24 @@ class ExoPlayerHost(
     private var droppedFramesAccum: Int = 0
 
     /**
+     * Audio override to re-apply after [setSubtitles] soft-reloads the
+     * MediaItem (issue 537). `setMediaItem` drops TrackSelectionOverrides;
+     * Dart track ids (`type:group:index`) also shift when text groups appear.
+     */
+    private var pendingAudioRestore: AudioTrackFingerprint? = null
+
+    private data class AudioTrackFingerprint(
+        val language: String,
+        val label: String,
+        val formatId: String,
+        val bitrate: Int,
+        val channelCount: Int,
+        val sampleMimeType: String,
+        /** Index among audio tracks only — fallback when lang/id are empty. */
+        val audioOrdinal: Int,
+    )
+
+    /**
      * Live edge catch-up. Returns 1.0 on Android TV (periodic rebuffer cycle)
      * and for UHD (audio warble — issue 138). Phone HD/FHD keep
      * DefaultLivePlaybackSpeedControl.
@@ -220,9 +238,14 @@ class ExoPlayerHost(
                 Player.STATE_BUFFERING ->
                     emit(mapOf("type" to "buffering", "value" to true))
                 Player.STATE_READY -> {
+                    // Restore before Dart sees READY. Skip emitTracks when an
+                    // override was applied — Media3 fires onTracksChanged with
+                    // the real selection; an immediate emit would still show
+                    // the default audio (issue 537).
+                    val audioRestored = restorePendingAudioOverride()
                     emit(mapOf("type" to "ready"))
                     emit(mapOf("type" to "buffering", "value" to false))
-                    emitTracks()
+                    if (!audioRestored) emitTracks()
                     player?.videoSize?.let { applyLiveSpeedForVideoSize(it) }
                     applyContentFrameRate()
                 }
@@ -505,6 +528,7 @@ class ExoPlayerHost(
         videoAuto = true
         liveSpeedDisabledForUhd = null
         frameRateApplied = false
+        pendingAudioRestore = null
         val hasDrm = options.drm?.licenseUrl?.isNotBlank() == true
         // Never cache encrypted DRM segments in the clear VOD disk cache.
         val cached = !options.live && !hasDrm && ForjaExoMediaCache.isCacheable(url)
@@ -656,6 +680,10 @@ class ExoPlayerHost(
      * Soft-reload the current media with new external subtitle sideloads,
      * preserving position and play/pause. Used when online subs arrive or
      * the user picks a language after open.
+     *
+     * Remounts MergingMediaPeriod via [ExoPlayer.setMediaItem], which clears
+     * track overrides — capture any user audio pick and restore on READY
+     * (issue 537).
      */
     fun setSubtitles(subtitles: List<Map<String, String>>): Int {
         val p = player
@@ -666,13 +694,135 @@ class ExoPlayerHost(
         }
         val pos = p.currentPosition
         val playWhenReady = p.playWhenReady
+        pendingAudioRestore = captureAudioOverrideFingerprint(p)
         val item = mediaItemBuilder(url, subtitles, lastOptions).build()
         val accepted = item.localConfiguration?.subtitleConfigurations?.size ?: 0
-        Log.i(TAG, "setSubtitles n=${subtitles.size} accepted=$accepted pos=$pos")
+        Log.i(
+            TAG,
+            "setSubtitles n=${subtitles.size} accepted=$accepted pos=$pos " +
+                "audioRestore=${pendingAudioRestore != null}",
+        )
         p.setMediaItem(item, pos)
         p.prepare()
         p.playWhenReady = playWhenReady
         return accepted
+    }
+
+    /**
+     * Fingerprint of the currently selected audio track.
+     *
+     * Always capture: after [setMediaItem] Media3 may re-pick a different
+     * default language. TrackGroup has no type field to filter overrides by.
+     */
+    private fun captureAudioOverrideFingerprint(p: ExoPlayer): AudioTrackFingerprint? {
+        val tracks = p.currentTracks
+        var audioOrdinal = 0
+        for (gi in 0 until tracks.groups.size) {
+            val group = tracks.groups[gi]
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (ti in 0 until group.length) {
+                // Same filter as restore — ordinals must stay aligned.
+                if (!group.isTrackSupported(ti)) continue
+                if (group.isTrackSelected(ti)) {
+                    val f = group.getTrackFormat(ti)
+                    return AudioTrackFingerprint(
+                        language = f.language.orEmpty(),
+                        label = f.label.orEmpty(),
+                        formatId = f.id.orEmpty(),
+                        bitrate = positiveBitrate(f.bitrate),
+                        channelCount = positiveOrZero(f.channelCount),
+                        sampleMimeType = f.sampleMimeType.orEmpty(),
+                        audioOrdinal = audioOrdinal,
+                    )
+                }
+                audioOrdinal++
+            }
+        }
+        return null
+    }
+
+    /** @return true when an audio override was applied (wait for onTracksChanged). */
+    private fun restorePendingAudioOverride(): Boolean {
+        val fp = pendingAudioRestore ?: return false
+        pendingAudioRestore = null
+        val p = player ?: return false
+        val tracks = p.currentTracks
+        var bestGi = -1
+        var bestTi = -1
+        var bestScore = 0
+        var ordinalGi = -1
+        var ordinalTi = -1
+        var audioOrdinal = 0
+        for (gi in 0 until tracks.groups.size) {
+            val group = tracks.groups[gi]
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (ti in 0 until group.length) {
+                if (!group.isTrackSupported(ti)) continue
+                if (audioOrdinal == fp.audioOrdinal) {
+                    ordinalGi = gi
+                    ordinalTi = ti
+                }
+                val score = audioFingerprintScore(group.getTrackFormat(ti), fp)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestGi = gi
+                    bestTi = ti
+                }
+                audioOrdinal++
+            }
+        }
+        val minScore = when {
+            fp.formatId.isNotEmpty() || fp.language.isNotEmpty() -> 40
+            fp.label.isNotEmpty() -> 30
+            else -> Int.MAX_VALUE // force ordinal fallback
+        }
+        val gi: Int
+        val ti: Int
+        if (bestGi >= 0 && bestScore >= minScore) {
+            gi = bestGi
+            ti = bestTi
+        } else if (ordinalGi >= 0) {
+            gi = ordinalGi
+            ti = ordinalTi
+            Log.i(TAG, "audio restore: ordinal fallback ${fp.audioOrdinal}")
+        } else {
+            Log.w(TAG, "audio restore: no match (bestScore=$bestScore)")
+            return false
+        }
+        val group = tracks.groups[gi]
+        p.trackSelectionParameters = p.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .setOverrideForType(
+                TrackSelectionOverride(group.mediaTrackGroup, listOf(ti)),
+            )
+            .build()
+        Log.i(TAG, "audio restore → gi=$gi ti=$ti score=$bestScore")
+        return true
+    }
+
+    private fun audioFingerprintScore(f: Format, fp: AudioTrackFingerprint): Int {
+        var score = 0
+        val lang = f.language.orEmpty()
+        val label = f.label.orEmpty()
+        val id = f.id.orEmpty()
+        if (fp.formatId.isNotEmpty() && id == fp.formatId) score += 100
+        if (fp.language.isNotEmpty() && lang.equals(fp.language, ignoreCase = true)) {
+            score += 40
+        }
+        if (fp.label.isNotEmpty() && label.equals(fp.label, ignoreCase = true)) {
+            score += 30
+        }
+        val br = positiveBitrate(f.bitrate)
+        if (fp.bitrate > 0 && br == fp.bitrate) score += 10
+        val ch = positiveOrZero(f.channelCount)
+        if (fp.channelCount > 0 && ch == fp.channelCount) score += 5
+        if (fp.sampleMimeType.isNotEmpty() &&
+            f.sampleMimeType.orEmpty() == fp.sampleMimeType
+        ) {
+            score += 5
+        }
+        return score
     }
 
     fun setSubtitleStyle(
@@ -1088,6 +1238,7 @@ class ExoPlayerHost(
         stopProgressLoop()
         clearDisplayFrameRate()
         applyKeepScreenOn(false)
+        pendingAudioRestore = null
         try {
             player?.stop()
             player?.clearMediaItems()
@@ -1285,6 +1436,7 @@ class ExoPlayerHost(
             lastHeaders = emptyMap()
             lastCached = false
         }
+        pendingAudioRestore = null
         videoAuto = true
         liveSpeedDisabledForUhd = null
         resetPlaybackStats()
