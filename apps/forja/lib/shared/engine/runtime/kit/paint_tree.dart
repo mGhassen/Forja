@@ -4533,6 +4533,8 @@ class _ContinueMountState extends State<_ContinueMount> {
     setState(() => _resumingMetaId = metaId);
     try {
       final epNum = (entry['episodeNumber'] as num?)?.toInt() ?? 1;
+      // Hub CW rows persist season; omitting it defaults play to S01 (same ep #).
+      final seasonNum = (entry['season'] as num?)?.toInt();
       final posMs = (entry['positionMs'] as num?)?.toInt() ?? 0;
       final durMs = (entry['durationMs'] as num?)?.toInt() ?? 0;
       Duration? startPosition;
@@ -4553,6 +4555,7 @@ class _ContinueMountState extends State<_ContinueMount> {
         meta: meta,
         pluginId: widget.pluginId,
         episodeNumber: epNum,
+        season: seasonNum,
         episodeVideoId: entry['episodeVideoId']?.toString(),
         extras: extras is Map ? Map<String, dynamic>.from(extras) : const {},
         startPosition: startPosition,
@@ -4587,7 +4590,13 @@ class _ContinueMountState extends State<_ContinueMount> {
     }
     final meta = WatchHistory.metaFromEntry(entry);
     if (meta == null) return;
-    await openMetaItem(context, pluginId: widget.pluginId, item: meta);
+    await openMetaItem(
+      context,
+      pluginId: widget.pluginId,
+      item: meta,
+      initialSeason: (entry['season'] as num?)?.toInt(),
+      initialEpisode: (entry['episodeNumber'] as num?)?.toInt(),
+    );
     if (mounted) await _reload();
   }
 

@@ -50,11 +50,7 @@ void main() {
         'id': 'tmdb:tv:1396',
         'type': 'tv',
         'name': 'Breaking Bad',
-        'open': {
-          'surface': 'tmdb',
-          'id': '1396',
-          'mediaType': 'tv',
-        },
+        'open': {'surface': 'tmdb', 'id': '1396', 'mediaType': 'tv'},
       });
       expect(catalogMovieIdForPlay(meta), 1396);
       expect(metaItemToMovie(meta)?.id, 1396);
@@ -68,16 +64,8 @@ void main() {
         'logo': 'https://tmdb.forjahq.xyz/t/p/w500/title-logo.png',
         'background': 'https://cdn.example/backdrop.jpg',
         'videos': [
-          {
-            'id': '1',
-            'episode': 1,
-            'title': 'Episode 1',
-          },
-          {
-            'id': '2',
-            'episode': 2,
-            'title': 'Episode 2',
-          },
+          {'id': '1', 'episode': 1, 'title': 'Episode 1'},
+          {'id': '2', 'episode': 2, 'title': 'Episode 2'},
         ],
       });
       final ctx = catalogPlayContextFromMeta(meta: meta);
@@ -119,10 +107,7 @@ void main() {
         ctx.kitEpisodes![0].thumbnailUrl,
         'https://tmdb.forjahq.xyz/t/p/w300/still1.jpg',
       );
-      expect(
-        ctx.kitEpisodes![1].thumbnailUrl,
-        contains('still2.jpg'),
-      );
+      expect(ctx.kitEpisodes![1].thumbnailUrl, contains('still2.jpg'));
     });
 
     test('TMDB episode video id does not pin selectedPluginIds', () {
@@ -130,11 +115,7 @@ void main() {
         'id': 'tmdb:tv:215704',
         'type': 'tv',
         'name': 'The Gentlemen',
-        'open': {
-          'surface': 'tmdb',
-          'id': '215704',
-          'mediaType': 'tv',
-        },
+        'open': {'surface': 'tmdb', 'id': '215704', 'mediaType': 'tv'},
         'videos': [
           {
             'id': '215704:S1E1',
@@ -154,16 +135,32 @@ void main() {
       expect(ctx.selectedPluginIds, isNull);
     });
 
+    test('hub continue resume keeps season when only episodeNumber is set', () {
+      final meta = MetaItem.fromJson({
+        'id': 'tmdb:tv:1',
+        'type': 'series',
+        'name': 'Multi-season',
+        'open': {
+          'surface': 'tmdb',
+          'id': '1',
+          'extras': {'mediaType': 'tv'},
+        },
+      });
+      final ctx = catalogPlayContextFromMeta(
+        meta: meta,
+        episodeNumber: 4,
+        season: 3,
+      );
+      expect(ctx.season, 3);
+      expect(ctx.episode, 4);
+    });
+
     test('provider-scoped episode video id pins selectedPluginIds', () {
       final meta = MetaItem.fromJson({
         'id': 'larozaa:ser1',
         'type': 'series',
         'name': 'Test Arabic',
-        'open': {
-          'surface': 'arabic',
-          'id': 'ser1',
-          'source': 'larozaa',
-        },
+        'open': {'surface': 'arabic', 'id': 'ser1', 'source': 'larozaa'},
         'videos': [
           {
             'id': 'larozaa:999',

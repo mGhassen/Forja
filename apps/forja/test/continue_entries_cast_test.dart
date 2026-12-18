@@ -17,6 +17,7 @@ void main() {
       'updatedAt': 1,
     });
     expect(entry['episodeNumber'], 2);
+    expect(entry['season'], 1);
     expect(entry['positionMs'], 120_000);
     expect(entry['durationMs'], 2_400_000);
     expect(isHomeWatchHistoryEntry(entry), isTrue);

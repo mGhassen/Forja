@@ -16,6 +16,9 @@ pub struct ManifestPlugin {
     pub id: String,
     #[serde(default)]
     pub entry: String,
+    /// Pack-relative path(s), comma-separated — same as host `plugin.prelude`.
+    #[serde(default)]
+    pub prelude: String,
     #[serde(default)]
     pub types: Vec<String>,
     #[serde(default)]
@@ -57,6 +60,42 @@ impl PackSource {
         match self {
             Self::Remote { base, .. } => fetch_text(client, &format!("{base}{entry}")).await.ok(),
             Self::Local(dir) => read_entry_local(dir, entry),
+        }
+    }
+
+    /// Host concat: prelude path(s) then entry (comma-separated prelude like Dart).
+    pub async fn load_plugin_code(
+        &self,
+        client: &reqwest::Client,
+        plugin: &ManifestPlugin,
+    ) -> Option<String> {
+        let entry = self.load_entry(client, &plugin.entry).await?;
+        let prelude_spec = plugin.prelude.trim();
+        if prelude_spec.is_empty() {
+            return Some(entry);
+        }
+        let mut buf = String::new();
+        for part in prelude_spec.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            if let Some(body) = self.load_entry(client, part).await {
+                if body.is_empty() {
+                    continue;
+                }
+                if !buf.is_empty() {
+                    buf.push('\n');
+                }
+                buf.push_str(&body);
+            }
+        }
+        if buf.is_empty() {
+            Some(entry)
+        } else {
+            buf.push('\n');
+            buf.push_str(&entry);
+            Some(buf)
         }
     }
 }

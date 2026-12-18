@@ -369,7 +369,7 @@ async fn audit_one_plugin(
     max_titles: usize,
     timeout_ms: u64,
 ) -> Value {
-    let code = match pack.load_entry(client, &plugin.entry).await {
+    let code = match pack.load_plugin_code(client, plugin).await {
         Some(c) => c,
         None => {
             return json!({

@@ -372,14 +372,16 @@ class ContinueEntry {
     final cover = (entry['cover'] ?? entry['poster'] ?? '').toString();
     final title = (entry['title'] ?? 'Title').toString();
     final ep = (entry['episodeNumber'] as num?)?.toInt() ?? 1;
+    final season = (entry['season'] as num?)?.toInt();
+    final epLabel = season != null && season > 0 ? 'S${season}E$ep' : 'Ep $ep';
     final extras = entry['extras'];
     final extraLabel = extras is Map
         ? (extras['category'] ?? extras['label'])?.toString()
         : null;
     final upNext = entry['upNext'] == true;
     final subtitle = extraLabel != null && extraLabel.isNotEmpty
-        ? 'Ep $ep · ${extraLabel.toUpperCase()}'
-        : 'Ep $ep';
+        ? '$epLabel · ${extraLabel.toUpperCase()}'
+        : epLabel;
     final position = (entry['positionMs'] as num?)?.toInt() ?? 0;
     final duration = (entry['durationMs'] as num?)?.toInt() ?? 0;
     final progress = upNext

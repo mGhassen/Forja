@@ -64,6 +64,7 @@ Map<String, dynamic> catalogEntryFromHomeWatchHistory(
     'cover': backdrop.isNotEmpty ? backdrop : poster,
     'poster': poster,
     'episodeNumber': episode ?? 1,
+    if (season != null) 'season': season,
     'positionMs': watchHistoryInt(item['position']),
     'durationMs': watchHistoryInt(item['duration']),
     'updatedAt': watchHistoryInt(item['updatedAt']),
