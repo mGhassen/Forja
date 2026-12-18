@@ -8,20 +8,20 @@ import 'package:rust/rust.dart';
 import 'package:forja/shell/feedback/forja_toast.dart';
 
 Movie movieFromWatchHistory(Map<String, dynamic> item) {
-  final season = item['season'] as int?;
+  final season = watchHistoryIntOrNull(item['season']);
   final mediaType =
-      item['mediaType'] as String? ?? (season != null ? 'tv' : 'movie');
+      item['mediaType']?.toString() ?? (season != null ? 'tv' : 'movie');
   return Movie(
-    id: item['tmdbId'] as int,
-    title: item['title'] as String,
-    posterPath: item['posterPath'] as String,
-    backdropPath: item['backdropPath'] as String? ?? '',
+    id: watchHistoryInt(item['tmdbId'], -1),
+    title: item['title']?.toString() ?? '',
+    posterPath: item['posterPath']?.toString() ?? '',
+    backdropPath: item['backdropPath']?.toString() ?? '',
     overview: '',
     releaseDate: '',
     voteAverage: 0,
     mediaType: mediaType,
     genres: [],
-    imdbId: item['imdbId'],
+    imdbId: item['imdbId']?.toString(),
   );
 }
 
@@ -46,8 +46,8 @@ Future<bool> _resumeStremioDirectStream(
   }
 
   final isTv = movie.mediaType == 'tv';
-  final season = item['season'] as int?;
-  final episode = item['episode'] as int?;
+  final season = watchHistoryIntOrNull(item['season']);
+  final episode = watchHistoryIntOrNull(item['episode']);
   final type = isTv ? 'series' : 'movie';
   final id = isTv ? '$stremioId:$season:$episode' : stremioId;
   final savedUrl = item['sourceId'] as String? ?? item['streamUrl'] as String?;
@@ -77,10 +77,7 @@ Future<bool> _resumeStremioDirectStream(
 
   final profile = PlatformPlayback.capabilities;
   final settings = SettingsService();
-  final precheck = classifyStremioStream(
-    matched,
-    profile,
-  );
+  final precheck = classifyStremioStream(matched, profile);
   if (precheck is StremioExternalLink) {
     if (!context.mounted) return false;
     return handleStremioExternalUrl(
@@ -153,10 +150,10 @@ Future<bool> _resumeTorrentStream(
   required Movie movie,
   required Duration startPosition,
 }) async {
-  final season = item['season'] as int?;
-  final episode = item['episode'] as int?;
+  final season = watchHistoryIntOrNull(item['season']);
+  final episode = watchHistoryIntOrNull(item['episode']);
   final magnetLink = item['magnetLink'] as String?;
-  var fileIndex = item['fileIndex'] as int?;
+  var fileIndex = watchHistoryIntOrNull(item['fileIndex']);
   if (magnetLink == null || magnetLink.isEmpty) {
     throw Exception('No magnet link saved for this torrent');
   }
@@ -177,9 +174,7 @@ Future<bool> _resumeTorrentStream(
 
   fileIndex = playback.fileIndex ?? fileIndex;
   final ranked = await PlaybackSelection.rankAndDedupe(
-    sources: [
-      PlaybackNormalize.fromTorrentUrl(playback.url).toStreamSource(),
-    ],
+    sources: [PlaybackNormalize.fromTorrentUrl(playback.url).toStreamSource()],
     providerId: 'torrent',
   );
 
@@ -216,7 +211,8 @@ Future<void> _openDetailsFallback(
     stremioItem = {
       'id': stremioItemId,
       '_addonBaseUrl': stremioAddonBase,
-      'type': item['stremioType'] ?? (item['season'] != null ? 'series' : 'movie'),
+      'type':
+          item['stremioType'] ?? (item['season'] != null ? 'series' : 'movie'),
       'name': movie.title,
     };
   }
@@ -225,11 +221,31 @@ Future<void> _openDetailsFallback(
     context,
     movie: movie,
     stremioItem: stremioItem,
-    initialSeason: item['season'] as int?,
-    initialEpisode: item['episode'] as int?,
+    initialSeason: watchHistoryIntOrNull(item['season']),
+    initialEpisode: watchHistoryIntOrNull(item['episode']),
     startPosition: startPosition,
     autoPlay: autoPlay,
   );
+}
+
+/// Whether Home Continue Watching should open details and auto-play.
+///
+/// `up_next` / `simkl_import` have no saved stream — details re-resolves.
+/// `trakt_import` opens details only (no auto-play).
+bool historyResumeAutoPlay(String? method) {
+  switch (method) {
+    case 'torrent':
+    case 'stream':
+    case 'amri':
+    case 'stremio_direct':
+    case 'up_next':
+    case 'simkl_import':
+      return true;
+    case 'trakt_import':
+      return false;
+    default:
+      return false;
+  }
 }
 
 /// Details-screen fallback when direct resume fails.
@@ -238,8 +254,7 @@ Future<bool> resumeSavedWebStreamProvider({
   required Movie movie,
   required Map<String, dynamic> progress,
   Duration? startPosition,
-}) =>
-    Future.value(false);
+}) => Future.value(false);
 
 /// Details-screen fallback when direct Amri resume fails.
 Future<bool> resumeSavedAmriStream({
@@ -247,8 +262,7 @@ Future<bool> resumeSavedAmriStream({
   required Movie movie,
   required Map<String, dynamic> progress,
   Duration? startPosition,
-}) =>
-    Future.value(false);
+}) => Future.value(false);
 
 /// Details-screen direct resume for a saved torrent magnet.
 Future<bool> resumeSavedTorrentStream({
@@ -296,30 +310,18 @@ Future<void> resumePlaybackFromHistory(
     final startPos = resumeStartPositionFromProgress(item);
     if (!context.mounted) return;
 
-    switch (method) {
-      case 'torrent':
-      case 'stream':
-      case 'amri':
-      case 'stremio_direct':
-        await _openDetailsFallback(
-          context,
-          item: item,
-          movie: movie,
-          startPosition: startPos,
-          autoPlay: true,
-        );
-        return;
-      case 'trakt_import':
-        await _openDetailsFallback(
-          context,
-          item: item,
-          movie: movie,
-          startPosition: startPos,
-        );
-        return;
-      default:
-        ForjaToast.error('Failed to load video');
+    final autoPlay = historyResumeAutoPlay(method);
+    if (autoPlay || method == 'trakt_import') {
+      await _openDetailsFallback(
+        context,
+        item: item,
+        movie: movie,
+        startPosition: startPos,
+        autoPlay: autoPlay,
+      );
+      return;
     }
+    ForjaToast.error('Failed to load video');
   } catch (e) {
     debugPrint('[Resume] Error: $e');
     if (context.mounted) {
