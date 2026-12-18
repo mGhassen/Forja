@@ -55,44 +55,54 @@ pub fn hex_to_utf8(hex: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-pub fn digest_hex(algo: &str, data: &str) -> String {
+pub fn digest_hex_bytes(algo: &str, data: &[u8]) -> Result<String, String> {
+    let a = algo.to_uppercase();
+    if a.contains("MD5") {
+        return Ok(hex_from_bytes(&Md5::digest(data)));
+    }
+    if a.contains("SHA1") || a == "SHA-1" {
+        return Ok(hex_from_bytes(&Sha1::digest(data)));
+    }
+    if a.contains("SHA512") {
+        return Ok(hex_from_bytes(&Sha512::digest(data)));
+    }
+    if a.contains("SHA256") || a.contains("SHA-256") || a == "SHA2" {
+        return Ok(hex_from_bytes(&Sha256::digest(data)));
+    }
+    Err(format!("UNSUPPORTED:crypto:digest-{algo}"))
+}
+
+pub fn digest_hex(algo: &str, data: &str) -> Result<String, String> {
     digest_hex_bytes(algo, data.as_bytes())
 }
 
-pub fn digest_hex_bytes(algo: &str, data: &[u8]) -> String {
+pub fn hmac_hex(algo: &str, key: &str, data: &str) -> Result<String, String> {
     let a = algo.to_uppercase();
     if a.contains("MD5") {
-        return hex_from_bytes(&Md5::digest(data));
-    }
-    if a.contains("SHA1") || a == "SHA-1" {
-        return hex_from_bytes(&Sha1::digest(data));
-    }
-    if a.contains("SHA512") {
-        return hex_from_bytes(&Sha512::digest(data));
-    }
-    hex_from_bytes(&Sha256::digest(data))
-}
-
-pub fn hmac_hex(algo: &str, key: &str, data: &str) -> String {
-    let a = algo.to_uppercase();
-    if a.contains("MD5") {
-        let mut mac = <hmac::Hmac<Md5> as Mac>::new_from_slice(key.as_bytes()).unwrap();
+        let mut mac =
+            <hmac::Hmac<Md5> as Mac>::new_from_slice(key.as_bytes()).map_err(|e| e.to_string())?;
         mac.update(data.as_bytes());
-        return hex_from_bytes(&mac.finalize().into_bytes());
+        return Ok(hex_from_bytes(&mac.finalize().into_bytes()));
     }
     if a.contains("SHA1") {
-        let mut mac = <hmac::Hmac<Sha1> as Mac>::new_from_slice(key.as_bytes()).unwrap();
+        let mut mac =
+            <hmac::Hmac<Sha1> as Mac>::new_from_slice(key.as_bytes()).map_err(|e| e.to_string())?;
         mac.update(data.as_bytes());
-        return hex_from_bytes(&mac.finalize().into_bytes());
+        return Ok(hex_from_bytes(&mac.finalize().into_bytes()));
     }
     if a.contains("SHA512") {
-        let mut mac = <hmac::Hmac<Sha512> as Mac>::new_from_slice(key.as_bytes()).unwrap();
+        let mut mac = <hmac::Hmac<Sha512> as Mac>::new_from_slice(key.as_bytes())
+            .map_err(|e| e.to_string())?;
         mac.update(data.as_bytes());
-        return hex_from_bytes(&mac.finalize().into_bytes());
+        return Ok(hex_from_bytes(&mac.finalize().into_bytes()));
     }
-    let mut mac = <hmac::Hmac<Sha256> as Mac>::new_from_slice(key.as_bytes()).unwrap();
-    mac.update(data.as_bytes());
-    hex_from_bytes(&mac.finalize().into_bytes())
+    if a.contains("SHA256") || a.contains("SHA-256") || a == "SHA2" || a.is_empty() {
+        let mut mac = <hmac::Hmac<Sha256> as Mac>::new_from_slice(key.as_bytes())
+            .map_err(|e| e.to_string())?;
+        mac.update(data.as_bytes());
+        return Ok(hex_from_bytes(&mac.finalize().into_bytes()));
+    }
+    Err(format!("UNSUPPORTED:crypto:hmac-{algo}"))
 }
 
 /// AES hex in / hex out. Modes: AES-CBC, AES-GCM, AES-ECB (+ optional -NoPadding).
@@ -112,12 +122,18 @@ pub fn aes_hex(
         .filter(|c| c.is_ascii_alphanumeric())
         .collect::<String>();
     let no_padding = normalized.contains("NOPADDING");
+    if normalized.contains("CTR") || normalized.contains("CFB") || normalized.contains("OFB") {
+        return Err(format!("UNSUPPORTED:crypto:aes-{mode}"));
+    }
     let out = if normalized.contains("GCM") {
         aes_gcm(encrypt, &key, &iv, &data)?
     } else if normalized.contains("ECB") {
         aes_ecb(encrypt, &key, &data, !no_padding)?
-    } else {
+    } else if normalized.contains("CBC") || normalized == "AES" || normalized.is_empty() {
+        // Bare "AES" historically meant CBC in the CryptoJS façade.
         aes_cbc(encrypt, &key, &iv, &data, !no_padding)?
+    } else {
+        return Err(format!("UNSUPPORTED:crypto:aes-{mode}"));
     };
     Ok(hex_from_bytes(&out))
 }
@@ -287,10 +303,7 @@ pub fn aes_bridge_json(payload: &str) -> String {
         return String::new();
     };
     let encrypt = v.get("encrypt").and_then(|x| x.as_bool()).unwrap_or(false);
-    let mode = v
-        .get("mode")
-        .and_then(|x| x.as_str())
-        .unwrap_or("AES-CBC");
+    let mode = v.get("mode").and_then(|x| x.as_str()).unwrap_or("AES-CBC");
     let key = v.get("key").and_then(|x| x.as_str()).unwrap_or("");
     let iv = v.get("iv").and_then(|x| x.as_str()).unwrap_or("");
     let data = v.get("data").and_then(|x| x.as_str()).unwrap_or("");
@@ -307,11 +320,11 @@ pub fn digest_bridge_json(payload: &str) -> String {
             let Ok(bytes) = bytes_from_hex(hex) else {
                 return String::new();
             };
-            return digest_hex_bytes(algo, &bytes);
+            return digest_hex_bytes(algo, &bytes).unwrap_or_default();
         }
     }
     let data = v.get("data").and_then(|x| x.as_str()).unwrap_or("");
-    digest_hex(algo, data)
+    digest_hex(algo, data).unwrap_or_default()
 }
 
 pub fn hmac_bridge_json(payload: &str) -> String {
@@ -321,7 +334,7 @@ pub fn hmac_bridge_json(payload: &str) -> String {
     let algo = v.get("algo").and_then(|x| x.as_str()).unwrap_or("SHA256");
     let key = v.get("key").and_then(|x| x.as_str()).unwrap_or("");
     let data = v.get("data").and_then(|x| x.as_str()).unwrap_or("");
-    hmac_hex(algo, key, data)
+    hmac_hex(algo, key, data).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -346,6 +359,21 @@ mod tests {
 
     #[test]
     fn digest_md5() {
-        assert_eq!(digest_hex("MD5", ""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(
+            digest_hex("MD5", "").unwrap(),
+            "d41d8cd98f00b204e9800998ecf8427e"
+        );
+    }
+
+    #[test]
+    fn aes_unknown_mode_errors() {
+        let err = aes_hex(true, "AES-CTR", "00", "00", "00").unwrap_err();
+        assert!(err.contains("UNSUPPORTED:crypto:aes"));
+    }
+
+    #[test]
+    fn digest_unknown_algo_errors() {
+        let err = digest_hex("SHA3-256", "x").unwrap_err();
+        assert!(err.contains("UNSUPPORTED:crypto:digest"));
     }
 }

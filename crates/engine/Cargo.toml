@@ -8,11 +8,19 @@ license.workspace = true
 name = "audit-engine-plugins"
 path = "src/bin/audit_engine_plugins.rs"
 
+[[bin]]
+name = "audit-engine-streams"
+path = "src/bin/audit_engine_streams.rs"
+
+[[bin]]
+name = "audit-engine-play"
+path = "src/bin/audit_engine_play.rs"
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "process", "time", "io-util"] }
 reqwest = { workspace = true }
 wreq = { version = "6.0.0-rc.31", default-features = false, features = ["tokio-rt", "json", "stream"] }
 wreq-util = { version = "3.0.0-rc.14", default-features = false, features = ["emulation"] }

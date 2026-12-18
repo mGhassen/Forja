@@ -459,10 +459,7 @@ pub fn handle_health_json(payload: &str) -> String {
             r#"{"ok":true}"#.into()
         }
         "setIdentityScope" => {
-            let scope = req
-                .identity_scope
-                .as_deref()
-                .unwrap_or("local:default");
+            let scope = req.identity_scope.as_deref().unwrap_or("local:default");
             store.set_identity_scope(scope);
             r#"{"ok":true}"#.into()
         }

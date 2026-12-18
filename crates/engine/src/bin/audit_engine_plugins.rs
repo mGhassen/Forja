@@ -1,47 +1,33 @@
-//! Batch-audit Forja HTTP movie/TV plugins via engine.
+//! Tier-1 VOD provider extract audit (parallel, multi-title fixtures).
 //!
-//!   ./scripts/audit-engine-plugins.sh --tmdb=94997 --media=tv --season=1 --episode=1
-//!
-//! Pack source: repo `plugins/providers/manifest.json`, `FORJA_HQ_PROVIDERS_MANIFEST_URL`,
-//! or `--manifest-url` / `--assets`.
-//! Optional: `--manifest-url=URL` or `--assets=DIR` (local override).
+//!   cargo run -p engine --bin audit-engine-plugins -- \
+//!     --assets=/path/to/forja-packs/providers --out-dir=... --jobs=16
 
 use std::collections::BTreeSet;
 use std::env;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
+use engine::audit::baseline::{drift_flags, fingerprint_from_row, load_baseline, save_baseline};
+use engine::audit::fixtures::{
+    builtin_fixtures, fixtures_for_types, load_fixtures, Fixture, FixtureFile,
+};
+use engine::audit::pack::{load_hops, resolve_pack, ManifestPlugin, PackSource};
+use engine::audit::report::{recount_buckets, write_data_report, write_report_md};
+use engine::audit::{
+    classify_extract, ensure_dir, hosts_from_js, hosts_from_stream_values, is_excluded_type,
+    new_run_id,
+};
 use engine::{extract, ExtractRequest, HopScript};
-use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::Semaphore;
 
-#[derive(Debug, Deserialize)]
-struct Manifest {
-    plugins: Vec<ManifestPlugin>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ManifestPlugin {
-    id: String,
-    #[serde(default)]
-    entry: String,
-    #[serde(default)]
-    types: Vec<String>,
-    #[serde(default)]
-    kind: String,
-    #[serde(default)]
-    hosts: Vec<String>,
-    #[serde(default)]
-    config: Value,
-}
-
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Flags {
     crypto: bool,
     cheerio: bool,
-    redirect_manual: bool,
     host: bool,
 }
 
@@ -53,7 +39,6 @@ impl Flags {
                 || code.contains("AES.decrypt")
                 || code.contains("AES.encrypt"),
             cheerio: lower.contains("cheerio") || code.contains("require('cheerio"),
-            redirect_manual: code.contains("redirect") && code.contains("manual"),
             host: code.contains("ctx.host(") || code.contains("ctx.host ("),
         }
     }
@@ -66,9 +51,6 @@ impl Flags {
         if self.cheerio {
             parts.push("cheerio");
         }
-        if self.redirect_manual {
-            parts.push("redirectManual");
-        }
         if self.host {
             parts.push("host");
         }
@@ -80,133 +62,13 @@ impl Flags {
     }
 }
 
-enum PackSource {
-    Remote { manifest_url: String, base: String },
-    Local(PathBuf),
-}
-
-impl PackSource {
-    fn label(&self) -> String {
-        match self {
-            Self::Remote { manifest_url, .. } => manifest_url.clone(),
-            Self::Local(dir) => dir.display().to_string(),
-        }
-    }
-
-    async fn load_manifest(&self, client: &reqwest::Client) -> Result<String, String> {
-        match self {
-            Self::Remote { manifest_url, .. } => fetch_text(client, manifest_url).await,
-            Self::Local(dir) => {
-                let path = dir.join("manifest.json");
-                fs::read_to_string(&path)
-                    .map_err(|e| format!("failed to read {}: {e}", path.display()))
-            }
-        }
-    }
-
-    async fn load_entry(&self, client: &reqwest::Client, entry: &str) -> Option<String> {
-        if entry.is_empty() {
-            return None;
-        }
-        match self {
-            Self::Remote { base, .. } => fetch_text(client, &format!("{base}{entry}")).await.ok(),
-            Self::Local(dir) => read_entry_local(dir, entry),
-        }
-    }
-}
-
-fn local_providers_manifest_from_cwd() -> Option<String> {
-    let mut dir = env::current_dir().ok()?;
-    for _ in 0..10 {
-        let path = dir.join("plugins/providers/manifest.json");
-        if path.is_file() {
-            return Some(path.to_string_lossy().to_string());
-        }
-        if !dir.pop() {
-            break;
-        }
-    }
-    None
-}
-
-async fn env_manifest_url(_client: &reqwest::Client) -> Result<String, String> {
-    if let Ok(url) = env::var("FORJA_HQ_PROVIDERS_MANIFEST_URL") {
-        let url = url.trim().to_string();
-        if !url.is_empty() {
-            return Ok(url);
-        }
-    }
-    if let Ok(repo_root) = env::var("FORJA_REPO_ROOT") {
-        let path = Path::new(&repo_root).join("plugins/providers/manifest.json");
-        if path.is_file() {
-            return Ok(path.to_string_lossy().to_string());
-        }
-    }
-    local_providers_manifest_from_cwd().ok_or_else(|| {
-    "providers manifest missing — set FORJA_HQ_PROVIDERS_MANIFEST_URL, FORJA_REPO_ROOT, \
-     or run from Forja checkout (plugins/providers/manifest.json); or pass --manifest-url / --assets"
-      .into()
-  })
-}
-
-fn pack_base(manifest_url: &str) -> String {
-    match manifest_url.rsplit_once('/') {
-        Some((base, _)) => format!("{base}/"),
-        None => format!("{manifest_url}/"),
-    }
-}
-
-async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("GET {url}: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {} for {url}", resp.status()));
-    }
-    resp.text().await.map_err(|e| format!("body {url}: {e}"))
-}
-
 fn usage() {
     eprintln!(
-        "audit-engine-plugins — Forja engine provider matrix\n\
+        "audit-engine-plugins — parallel extract matrix\n\
          \n\
-         Usage:\n\
-           audit-engine-plugins [--tmdb=ID] [--media=tv|movie] [--season=N]\n\
-                                [--episode=N] [--timeout-ms=N] [--plugin=ID]... [--json]\n\
-                                [--manifest-url=URL] [--assets=DIR]\n\
-         \n\
-         Pack: repo plugins/providers/manifest.json, FORJA_HQ_PROVIDERS_MANIFEST_URL, \
-         --manifest-url, or --assets.\n\
-         --manifest-url overrides env; --assets=DIR uses a local pack folder instead.\n\
-         Defaults: tmdb=94997 media=tv season=1 episode=1 timeout-ms=60000\n"
+         --assets=DIR --out-dir=DIR --jobs=N --max-titles=N --timeout-ms=N\n\
+         --fixtures=FILE --plugin=ID (repeatable) --type=movie|tv|anime|drama\n"
     );
-}
-
-fn classify(
-    n: usize,
-    needs_host: Option<&str>,
-    error: Option<&str>,
-    unsupported: bool,
-) -> &'static str {
-    if n > 0 {
-        return "ok";
-    }
-    if unsupported {
-        return "engine_gap";
-    }
-    if let Some(err) = error {
-        let lower = err.to_ascii_lowercase();
-        if lower.contains("timeout") || lower.contains("timed out") {
-            return "timeout";
-        }
-        return "runtime";
-    }
-    if needs_host.is_some() {
-        return "ctx_host";
-    }
-    "provider_empty"
 }
 
 #[tokio::main]
@@ -217,44 +79,35 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let mut tmdb = "94997".to_string();
-    let mut media = "tv".to_string();
-    let mut season: u32 = 1;
-    let mut episode: u32 = 1;
-    let mut timeout_ms: u64 = 60_000;
-    let mut json_out = false;
-    let mut only: BTreeSet<String> = BTreeSet::new();
     let mut assets: Option<PathBuf> = None;
-    let mut manifest_url_arg: Option<String> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut jobs: usize = 16;
+    let mut max_titles: usize = 4;
+    let mut timeout_ms: u64 = 25_000;
+    let mut only: BTreeSet<String> = BTreeSet::new();
+    let mut type_filter: Option<String> = None;
+    let mut fixtures_path: Option<PathBuf> = None;
+    let mut run_id = new_run_id();
 
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
-        if let Some(v) = a.strip_prefix("--tmdb=") {
-            tmdb = v.to_string();
-        } else if a == "--tmdb" {
+        if let Some(v) = a.strip_prefix("--assets=") {
+            assets = Some(PathBuf::from(v));
+        } else if a == "--assets" {
             i += 1;
-            tmdb = args.get(i).cloned().unwrap_or_default();
-        } else if let Some(v) = a.strip_prefix("--media=") {
-            media = v.to_string();
-        } else if a == "--media" {
+            assets = args.get(i).map(PathBuf::from);
+        } else if let Some(v) = a.strip_prefix("--out-dir=") {
+            out_dir = Some(PathBuf::from(v));
+        } else if a == "--out-dir" {
             i += 1;
-            media = args.get(i).cloned().unwrap_or_default();
-        } else if let Some(v) = a.strip_prefix("--season=") {
-            season = v.parse().unwrap_or(1);
-        } else if a == "--season" {
-            i += 1;
-            season = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(1);
-        } else if let Some(v) = a.strip_prefix("--episode=") {
-            episode = v.parse().unwrap_or(1);
-        } else if a == "--episode" {
-            i += 1;
-            episode = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(1);
+            out_dir = args.get(i).map(PathBuf::from);
+        } else if let Some(v) = a.strip_prefix("--jobs=") {
+            jobs = v.parse().unwrap_or(16).max(1);
+        } else if let Some(v) = a.strip_prefix("--max-titles=") {
+            max_titles = v.parse().unwrap_or(4).max(1);
         } else if let Some(v) = a.strip_prefix("--timeout-ms=") {
-            timeout_ms = v.parse().unwrap_or(60_000);
-        } else if a == "--timeout-ms" {
-            i += 1;
-            timeout_ms = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(60_000);
+            timeout_ms = v.parse().unwrap_or(25_000);
         } else if let Some(v) = a.strip_prefix("--plugin=") {
             only.insert(v.to_string());
         } else if a == "-p" || a == "--plugin" {
@@ -262,18 +115,14 @@ async fn main() -> ExitCode {
             if let Some(v) = args.get(i) {
                 only.insert(v.clone());
             }
-        } else if let Some(v) = a.strip_prefix("--manifest-url=") {
-            manifest_url_arg = Some(v.to_string());
-        } else if a == "--manifest-url" {
-            i += 1;
-            manifest_url_arg = args.get(i).cloned();
-        } else if let Some(v) = a.strip_prefix("--assets=") {
-            assets = Some(PathBuf::from(v));
-        } else if a == "--assets" {
-            i += 1;
-            assets = args.get(i).map(PathBuf::from);
+        } else if let Some(v) = a.strip_prefix("--type=") {
+            type_filter = Some(v.to_ascii_lowercase());
+        } else if let Some(v) = a.strip_prefix("--fixtures=") {
+            fixtures_path = Some(PathBuf::from(v));
+        } else if let Some(v) = a.strip_prefix("--run-id=") {
+            run_id = v.to_string();
         } else if a == "--json" {
-            json_out = true;
+            // accepted for compatibility; always write files
         } else {
             eprintln!("unknown arg: {a}");
             usage();
@@ -293,22 +142,49 @@ async fn main() -> ExitCode {
         }
     };
 
-    let pack = if let Some(dir) = assets {
-        PackSource::Local(dir)
-    } else if let Some(manifest_url) = manifest_url_arg {
-        let base = pack_base(&manifest_url);
-        PackSource::Remote { manifest_url, base }
-    } else {
-        match env_manifest_url(&client).await {
-            Ok(manifest_url) => {
-                let base = pack_base(&manifest_url);
-                PackSource::Remote { manifest_url, base }
-            }
+    let pack = match resolve_pack(assets, None) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let out = out_dir.unwrap_or_else(|| {
+        let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
+        // crates/engine → repo root ≈ ../..
+        root.join("../..")
+            .join("target")
+            .join("audit")
+            .join(&run_id)
+    });
+    if let Err(e) = ensure_dir(&out) {
+        eprintln!("{e}");
+        return ExitCode::FAILURE;
+    }
+
+    let fixtures: FixtureFile = if let Some(p) = fixtures_path {
+        match load_fixtures(&p) {
+            Ok(f) => f,
             Err(e) => {
                 eprintln!("{e}");
-                usage();
                 return ExitCode::FAILURE;
             }
+        }
+    } else {
+        // Prefer pack audit/fixtures.json beside assets
+        let beside = match &pack {
+            PackSource::Local(dir) => Some(dir.join("audit").join("fixtures.json")),
+            PackSource::Remote { .. } => None,
+        };
+        if let Some(p) = beside {
+            if p.is_file() {
+                load_fixtures(&p).unwrap_or_else(|_| builtin_fixtures())
+            } else {
+                builtin_fixtures()
+            }
+        } else {
+            builtin_fixtures()
         }
     };
 
@@ -319,7 +195,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let manifest: Manifest = match serde_json::from_str(&raw) {
+    let manifest: engine::audit::pack::Manifest = match serde_json::from_str(&raw) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("invalid manifest.json: {e}");
@@ -327,202 +203,277 @@ async fn main() -> ExitCode {
         }
     };
 
-    let mut hops: Vec<HopScript> = Vec::new();
-    for p in manifest.plugins.iter().filter(|p| p.kind == "hop") {
-        if let Some(code) = pack.load_entry(&client, &p.entry).await {
-            hops.push(HopScript {
-                id: p.id.clone(),
-                hosts: p.hosts.clone(),
-                code,
-            });
-        }
-    }
+    let hops: Arc<Vec<HopScript>> = Arc::new(load_hops(&pack, &client, &manifest).await);
 
-    let targets: Vec<&ManifestPlugin> = manifest
+    let targets: Vec<ManifestPlugin> = manifest
         .plugins
         .iter()
-        .filter(|p| p.kind == "http")
-        .filter(|p| p.types.iter().any(|t| t == "movie" || t == "tv"))
+        .filter(|p| p.kind == "http" || p.kind.is_empty())
+        .filter(|p| !is_excluded_type(&p.types))
         .filter(|p| only.is_empty() || only.contains(&p.id))
+        .filter(|p| match &type_filter {
+            None => true,
+            Some(t) => p.types.iter().any(|x| x.eq_ignore_ascii_case(t)),
+        })
+        .cloned()
         .collect();
 
     if targets.is_empty() {
-        eprintln!("no matching http movie/tv plugins");
+        eprintln!("no matching http plugins");
         return ExitCode::FAILURE;
     }
 
     eprintln!(
-        "audit-engine-plugins tmdb={tmdb} media={media} S{season}E{episode} \
-         plugins={} hops={} timeout_ms={timeout_ms} pack={}",
+        "audit-engine-plugins plugins={} hops={} jobs={} max_titles={} out={}",
         targets.len(),
         hops.len(),
-        pack.label()
+        jobs,
+        max_titles,
+        out.display()
     );
 
-    let mut rows: Vec<Value> = Vec::new();
-    let mut bucket_counts: std::collections::BTreeMap<&'static str, usize> =
-        std::collections::BTreeMap::new();
+    let sem = Arc::new(Semaphore::new(jobs));
+    let pack = Arc::new(pack);
+    let fixtures = Arc::new(fixtures);
+    let client = Arc::new(client);
 
-    if !json_out {
-        println!(
-            "{:<20} {:>5} {:<14} {:<12} {:<8} {:>6} {}",
-            "id", "n", "bucket", "needs_host", "unsup", "ms", "flags"
-        );
-        println!("{}", "-".repeat(90));
+    let mut join = tokio::task::JoinSet::new();
+    for plugin in targets {
+        let sem = sem.clone();
+        let pack = pack.clone();
+        let client = client.clone();
+        let hops = hops.clone();
+        let fixtures = fixtures.clone();
+        join.spawn(async move {
+            let _permit = sem.acquire().await.expect("semaphore");
+            audit_one_plugin(
+                pack.as_ref(),
+                client.as_ref(),
+                &plugin,
+                hops.as_ref(),
+                fixtures.as_ref(),
+                max_titles,
+                timeout_ms,
+            )
+            .await
+        });
     }
 
-    for plugin in targets {
-        let code = match pack.load_entry(&client, &plugin.entry).await {
-            Some(c) => c,
-            None => {
-                let bucket = "runtime";
-                *bucket_counts.entry(bucket).or_default() += 1;
-                let row = json!({
-                    "id": plugin.id,
-                    "n_streams": 0,
-                    "bucket": bucket,
-                    "needs_host": Value::Null,
-                    "error": format!("missing entry {}", plugin.entry),
-                    "unsupported": false,
-                    "ms": 0,
-                    "flags": "-",
-                });
-                print_row(&row, json_out);
-                rows.push(row);
-                continue;
+    let mut plugins_json: Vec<Value> = Vec::new();
+    while let Some(joined) = join.join_next().await {
+        match joined {
+            Ok(row) => {
+                let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("?");
+                let bucket = row
+                    .get("extract")
+                    .and_then(|v| v.get("bucket"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("?");
+                let n = row
+                    .get("extract")
+                    .and_then(|v| v.get("n_streams"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                eprintln!("{id:<24} {bucket:<14} n={n}");
+                plugins_json.push(row);
             }
-        };
-        let flags = Flags::scan(&code);
-        let ctx = json!({
-            "tmdbId": tmdb,
-            "imdbId": "",
-            "malId": "",
-            "anilistId": "",
-            "mappedEpisode": episode,
-            "type": media,
-            "season": season,
-            "episode": episode,
-            "title": "",
-            "year": "",
-            "url": "",
-            "config": plugin.config.clone(),
-        });
+            Err(e) => {
+                eprintln!("join error: {e}");
+                plugins_json.push(json!({
+                    "id": format!("unknown_panic_{}", plugins_json.len()),
+                    "js_hosts": [],
+                    "flags": "-",
+                    "extract": {
+                        "bucket": "runtime",
+                        "n_streams": 0,
+                        "error": format!("task panic: {e}"),
+                        "streams": [],
+                        "stream_hosts": [],
+                        "ms": 0,
+                        "attempts": [],
+                    },
+                    "drift": [],
+                }));
+            }
+        }
+    }
+    plugins_json.sort_by(|a, b| {
+        let ai = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let bi = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        ai.cmp(bi)
+    });
 
+    // Baseline drift
+    let baseline_path = out
+        .parent()
+        .unwrap_or(out.as_path())
+        .join("baselines")
+        .join("fingerprints.json");
+    let mut store = load_baseline(&baseline_path);
+    for row in &mut plugins_json {
+        let id = row
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let cur = fingerprint_from_row(row);
+        let flags = drift_flags(store.plugins.get(&id), &cur);
+        row.as_object_mut()
+            .unwrap()
+            .insert("drift".into(), json!(flags));
+        store.plugins.insert(id, cur);
+    }
+    let _ = save_baseline(&baseline_path, &store);
+
+    let buckets = recount_buckets(&plugins_json);
+    let data = json!({
+        "meta": {
+            "run_id": run_id,
+            "through": 1,
+            "pack": pack.label(),
+            "jobs": jobs,
+            "max_titles": max_titles,
+            "timeout_ms": timeout_ms,
+        },
+        "plugins": plugins_json,
+        "buckets": buckets,
+        "investigate": [],
+    });
+
+    // Tier shard
+    let t1_path = out.join("t1.json");
+    if let Ok(pretty) = serde_json::to_string_pretty(&data) {
+        let _ = std::fs::write(&t1_path, pretty);
+    }
+    if let Err(e) = write_data_report(&out, &data) {
+        eprintln!("{e}");
+        return ExitCode::FAILURE;
+    }
+    if let Err(e) = write_report_md(&out, &data) {
+        eprintln!("{e}");
+        return ExitCode::FAILURE;
+    }
+    eprintln!(
+        "wrote {} and report.md",
+        out.join("data_report.json").display()
+    );
+    ExitCode::SUCCESS
+}
+
+async fn audit_one_plugin(
+    pack: &PackSource,
+    client: &reqwest::Client,
+    plugin: &ManifestPlugin,
+    hops: &[HopScript],
+    fixtures: &FixtureFile,
+    max_titles: usize,
+    timeout_ms: u64,
+) -> Value {
+    let code = match pack.load_entry(client, &plugin.entry).await {
+        Some(c) => c,
+        None => {
+            return json!({
+                "id": plugin.id,
+                "js_hosts": [],
+                "extract": {
+                    "bucket": "runtime",
+                    "n_streams": 0,
+                    "error": format!("missing entry {}", plugin.entry),
+                    "streams": [],
+                    "stream_hosts": [],
+                    "ms": 0,
+                    "attempts": [],
+                },
+                "flags": "-",
+            });
+        }
+    };
+    let flags = Flags::scan(&code);
+    let js_hosts: Vec<String> = hosts_from_js(&code).into_iter().collect();
+    let pool: Vec<Fixture> = fixtures_for_types(fixtures, &plugin.types)
+        .into_iter()
+        .take(max_titles)
+        .collect();
+
+    let mut attempts = Vec::new();
+    let mut best_streams: Vec<Value> = Vec::new();
+    let mut best_bucket = "provider_empty";
+    let mut best_error: Option<String> = None;
+    let mut best_needs: Option<String> = None;
+    let mut hit_fixture: Option<String> = None;
+    let mut total_ms: u64 = 0;
+    let mut unsupported = false;
+
+    for fix in &pool {
+        let ctx = fix.to_ctx(&plugin.config);
         let sw = Instant::now();
         let result = extract(ExtractRequest {
             plugin_id: plugin.id.clone(),
-            code,
+            code: code.clone(),
             ctx,
             timeout_ms,
             allow_host_fallback: false,
-            hops: hops.clone(),
+            hops: hops.to_vec(),
             hop_depth: 0,
             allow_local_fetch: false,
         })
         .await;
         let ms = sw.elapsed().as_millis() as u64;
-
+        total_ms += ms;
         let n = result.streams.len();
-        let unsupported = result.unsupported.unwrap_or(false);
-        let needs = result.needs_host.clone();
-        let err = result.error.clone();
-        let bucket = classify(n, needs.as_deref(), err.as_deref(), unsupported);
-        *bucket_counts.entry(bucket).or_default() += 1;
-
-        let row = json!({
-            "id": plugin.id,
-            "n_streams": n,
-            "bucket": bucket,
-            "needs_host": needs,
-            "error": err,
-            "unsupported": unsupported,
-            "ms": ms,
-            "flags": flags.label(),
-        });
-        print_row(&row, json_out);
-        rows.push(row);
-    }
-
-    if json_out {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json!({
-                "tmdb": tmdb,
-                "media": media,
-                "season": season,
-                "episode": episode,
-                "timeout_ms": timeout_ms,
-                "pack": pack.label(),
-                "rows": rows,
-                "buckets": bucket_counts,
-            }))
-            .unwrap_or_default()
+        let bucket = classify_extract(
+            n,
+            result.needs_host.as_deref(),
+            result.error.as_deref(),
+            result.unsupported.unwrap_or(false),
         );
-    } else {
-        println!("{}", "-".repeat(90));
-        println!("buckets:");
-        for (k, v) in &bucket_counts {
-            println!("  {k}: {v}");
+        attempts.push(json!({
+            "fixture": fix.id_label(),
+            "bucket": bucket,
+            "n_streams": n,
+            "ms": ms,
+            "error": result.error,
+        }));
+        if n > 0 {
+            best_streams = result.streams;
+            best_bucket = "ok";
+            best_error = None;
+            best_needs = None;
+            hit_fixture = Some(fix.id_label());
+            unsupported = false;
+            break;
         }
-        let crypto_empty: Vec<_> = rows
-            .iter()
-            .filter(|r| {
-                r.get("bucket").and_then(|b| b.as_str()).unwrap_or("ok") != "ok"
-                    && r.get("flags")
-                        .and_then(|f| f.as_str())
-                        .unwrap_or("")
-                        .contains("crypto")
-            })
-            .filter_map(|r| r.get("id").and_then(|i| i.as_str()).map(|s| s.to_string()))
-            .collect();
-        if !crypto_empty.is_empty() {
-            println!("crypto-flagged non-ok: {}", crypto_empty.join(", "));
+        best_bucket = bucket;
+        best_error = result.error;
+        best_needs = result.needs_host;
+        unsupported = result.unsupported.unwrap_or(false);
+        if bucket == "host_only" || bucket == "engine_gap" {
+            break;
         }
     }
 
-    ExitCode::SUCCESS
-}
+    // empty_alive vs provider_empty: if all attempts empty with no network-ish error, keep provider_empty
+    // (net stats not wired yet — site_drift comes from baseline).
+    let stream_hosts: Vec<String> = hosts_from_stream_values(&best_streams)
+        .into_iter()
+        .collect();
 
-fn read_entry_local(assets: &Path, entry: &str) -> Option<String> {
-    fs::read_to_string(assets.join(entry)).ok()
-}
-
-fn print_row(row: &Value, json_out: bool) {
-    if json_out {
-        return;
-    }
-    let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("?");
-    let n = row.get("n_streams").and_then(|v| v.as_u64()).unwrap_or(0);
-    let bucket = row.get("bucket").and_then(|v| v.as_str()).unwrap_or("?");
-    let needs = row
-        .get("needs_host")
-        .and_then(|v| v.as_str())
-        .unwrap_or("-");
-    let unsup = if row
-        .get("unsupported")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-    {
-        "yes"
-    } else {
-        "-"
-    };
-    let ms = row.get("ms").and_then(|v| v.as_u64()).unwrap_or(0);
-    let flags = row.get("flags").and_then(|v| v.as_str()).unwrap_or("-");
-    let err = row.get("error").and_then(|v| v.as_str()).unwrap_or("");
-    let err_short = if err.is_empty() {
-        String::new()
-    } else {
-        format!("  err={}", truncate(err, 60))
-    };
-    println!("{id:<20} {n:>5} {bucket:<14} {needs:<12} {unsup:<8} {ms:>6} {flags}{err_short}");
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let t: String = s.chars().take(max.saturating_sub(1)).collect();
-        format!("{t}…")
-    }
+    json!({
+        "id": plugin.id,
+        "types": plugin.types,
+        "js_hosts": js_hosts,
+        "flags": flags.label(),
+        "extract": {
+            "bucket": best_bucket,
+            "n_streams": best_streams.len(),
+            "error": best_error,
+            "needs_host": best_needs,
+            "unsupported": unsupported,
+            "hit_fixture": hit_fixture,
+            "streams": best_streams,
+            "stream_hosts": stream_hosts,
+            "ms": total_ms,
+            "attempts": attempts,
+        }
+    })
 }
