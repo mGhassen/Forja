@@ -243,7 +243,7 @@ mixin _LiveSportsPlayerUi on ConsumerState<LiveSportsPlayerScreen> {
       context,
       player: _s._player!,
       playUrl: _s._sources.isNotEmpty ? _s._sources[_s._sourceIdx].url : null,
-      onTrackSelected: () {},
+      onTrackSelected: (_) {},
       anchorContext: anchorContext,
       margin: EdgeInsets.only(
         left: 16,

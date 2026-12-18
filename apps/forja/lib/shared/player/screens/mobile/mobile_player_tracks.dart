@@ -698,12 +698,14 @@ mixin _MobilePlayerTracks on ConsumerState<MobilePlayerScreen> {
       player: _s._player,
       playUrl: _s._hlsMasterUrl ?? _s._currentUrl ?? widget.mediaPath,
       headers: _s._hlsMasterHeaders ?? widget.headers,
-      onTrackSelected: () async {
-        await SettingsService().setPlayerAutoAudio(false);
-        setState(() {
-          _s._audioPinned = true;
-          _s._userPickedAudioThisSource = true;
-        });
+      onTrackSelected: (track) async {
+        // Persist language for next episode; keep Auto audio on so the new
+        // session reapplies it (issue 538). Pin only this source.
+        await rememberPreferredAudioLanguage(
+          language: track.language,
+          title: track.title,
+        );
+        setState(() => _s._userPickedAudioThisSource = true);
       },
       anchorContext: anchorContext,
       margin: EdgeInsets.only(

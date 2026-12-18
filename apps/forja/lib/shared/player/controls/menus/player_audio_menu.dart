@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:forja/shared/player/controls/menus/hls_instream_audio.dart';
 import 'package:forja/shared/player/controls/menus/player_popup_panel.dart';
@@ -8,7 +10,7 @@ class PlayerAudioMenu {
   static Future<void> show(
     BuildContext context, {
     required Player player,
-    VoidCallback? onTrackSelected,
+    FutureOr<void> Function(AudioTrack track)? onTrackSelected,
     String? playUrl,
     Map<String, String>? headers,
     BuildContext? anchorContext,
@@ -64,7 +66,7 @@ class PlayerAudioMenu {
     required AudioTrack track,
     required int index,
     required bool selected,
-    required VoidCallback? onTrackSelected,
+    required FutureOr<void> Function(AudioTrack track)? onTrackSelected,
     required Player player,
   }) {
     final label = formatPlayerTrackLabel(
@@ -89,7 +91,8 @@ class PlayerAudioMenu {
       onTap: () async {
         PlayerPopupPanel.dismiss();
         if (!selected) {
-          onTrackSelected?.call();
+          // Await prefs write before select so a fast Next Episode sees it.
+          await onTrackSelected?.call(track);
           await selectPlayerAudioTrack(player, track);
         }
       },

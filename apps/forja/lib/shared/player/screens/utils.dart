@@ -2495,6 +2495,21 @@ Future<void> applyDefaultPlayerAudioTrack(Player player) async {
   await selectPlayerAudioTrack(player, target);
 }
 
+/// Whether a fresh open should run preferred-audio selection.
+///
+/// Auto audio off + no preferred language → leave demux/Media3 default.
+/// Preferred language set (Settings or in-player pick) → apply even if pinned,
+/// so next-episode binge keeps the choice (issue 538).
+bool shouldApplyPreferredAudio({
+  required bool audioPinned,
+  required String preferredAudioLang,
+}) {
+  final hasPreferred =
+      preferredAudioLang != 'None' && preferredAudioLang.isNotEmpty;
+  if (audioPinned && !hasPreferred) return false;
+  return true;
+}
+
 /// Settings-backed auto pick — always applied on a fresh source unless the user
 /// chose a track for this open.
 Future<void> applyPreferredPlayerAudioTrack(
@@ -2506,27 +2521,44 @@ Future<void> applyPreferredPlayerAudioTrack(
   final tracks = concreteAudioTracks(player.state.tracks.audio);
   if (tracks.isEmpty) return;
 
-  AudioTrack target;
-  if (audioPinned) {
-    target = tracks.first;
-  } else {
-    final settings = SettingsService();
-    final best = pickBestAudioTrack(
-      audioTracks: await hlsLabeledAudioTracks(
-        player.state.tracks.audio,
-        playUrl: playUrl,
-        headers: headers,
-      ),
-      preferredAudioLang: await settings.getPreferredAudioLanguage(),
-      avoidUnsupportedAudio: await settings.getAvoidUnsupportedAudio(),
-    );
-    target = best ?? tracks.first;
+  final settings = SettingsService();
+  final preferred = await settings.getPreferredAudioLanguage();
+  if (!shouldApplyPreferredAudio(
+    audioPinned: audioPinned,
+    preferredAudioLang: preferred,
+  )) {
+    return;
   }
+
+  final hasPreferred = preferred != 'None' && preferred.isNotEmpty;
+  final best = pickBestAudioTrack(
+    audioTracks: await hlsLabeledAudioTracks(
+      player.state.tracks.audio,
+      playUrl: playUrl,
+      headers: headers,
+    ),
+    preferredAudioLang: hasPreferred ? preferred : 'None',
+    avoidUnsupportedAudio: await settings.getAvoidUnsupportedAudio(),
+  );
+  final target = best ?? tracks.first;
 
   // The playlist read above may have outlived this source.
   if (findAudioTrack(player.state.tracks.audio, target.id) == null) return;
   if (player.state.track.audio.id == target.id) return;
   await selectPlayerAudioTrack(player, target);
+}
+
+/// Persist an in-player audio pick as [SettingsService] preferred language.
+Future<void> rememberPreferredAudioLanguage({
+  String? language,
+  String? title,
+}) async {
+  final resolved = resolvePreferredLanguageDisplayName(
+    language: language,
+    title: title,
+  );
+  if (resolved == null) return;
+  await SettingsService().setPreferredAudioLanguage(resolved);
 }
 
 /// Local `file://` subtitles go to mpv as a path. Network URLs stay as-is.

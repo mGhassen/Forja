@@ -728,12 +728,12 @@ mixin _DesktopPlayerTracks
       player: _s._player,
       playUrl: _s._hlsMasterUrl ?? _s._currentUrl ?? widget.mediaPath,
       headers: _s._hlsMasterHeaders ?? widget.headers,
-      onTrackSelected: () async {
-        await SettingsService().setPlayerAutoAudio(false);
-        setState(() {
-          _s._audioPinned = true;
-          _s._userPickedAudioThisSource = true;
-        });
+      onTrackSelected: (track) async {
+        await rememberPreferredAudioLanguage(
+          language: track.language,
+          title: track.title,
+        );
+        setState(() => _s._userPickedAudioThisSource = true);
       },
       anchorContext: anchorContext,
     );

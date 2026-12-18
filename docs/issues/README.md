@@ -574,6 +574,7 @@ drop     →  canceled/NNN-[canceled]-slug.md
 | [535-[fixed]-…](fixed/535-[fixed]-android-tv-details-trailer-prefetch-lmk.md) | Android TV details LMK from trailer prefetch | P1 | High | fixed | Complete · 3/3 · A 0/2 | [465](fixed/465-[fixed]-android-tv-details-image-cache-anr.md) |
 | [536-[fixed]-…](fixed/536-[fixed]-continue-watching-up-next-failed-to-load.md) | Continue Watching up-next: Failed to load video | P1 | High | fixed | Complete · 2/2 · A 0/1 | [454](fixed/454-[fixed]-continue-watching-drops-finished-episode.md) · [476](fixed/476-[fixed]-continue-watching-drops-show-under-2-percent.md) |
 | [537-[fixed]-…](fixed/537-[fixed]-exo-subtitle-soft-reload-resets-audio.md) | Exo subtitle soft-reload resets audio | P1 | Medium | fixed | Complete · 2/2 · A 0/1 | [458](fixed/458-[fixed]-exo-online-subtitle-pick-no-op-and-menu-twins.md) · [132](132-[open]-android-tv-exo-auto-subtitle-merging-crash.md) |
+| [538-[fixed]-…](fixed/538-[fixed]-next-episode-resets-audio-subtitle-picks.md) | Next episode resets audio / subtitle picks | P1 | Medium | fixed | Complete · 4/4 · A 0/2 | [537](fixed/537-[fixed]-exo-subtitle-soft-reload-resets-audio.md) |
 
 **Migration parity (draft):** [018](018-[draft]-migration-playback-parity-unverified.md) → [019](019-[draft]-webstreamr-enginejobs-e2e-test-gap.md)–[022](022-[draft]-playback-widget-integration-tests.md).
 

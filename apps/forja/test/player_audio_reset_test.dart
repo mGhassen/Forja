@@ -14,26 +14,17 @@ void main() {
         audioTrackResyncSeekTarget(const Duration(milliseconds: 200)),
         Duration.zero,
       );
-      expect(
-        audioTrackResyncSeekTarget(kAudioTrackResyncNudge),
-        Duration.zero,
-      );
+      expect(audioTrackResyncSeekTarget(kAudioTrackResyncNudge), Duration.zero);
     });
 
     test('rewinds by the nudge when deep in the stream', () {
       const pos = Duration(seconds: 42);
-      expect(
-        audioTrackResyncSeekTarget(pos),
-        pos - kAudioTrackResyncNudge,
-      );
+      expect(audioTrackResyncSeekTarget(pos), pos - kAudioTrackResyncNudge);
       expect(audioTrackResyncSeekTarget(pos) < pos, isTrue);
     });
 
     test('nudge stays under peakstorm remount seek delta', () {
-      expect(
-        kAudioTrackResyncNudge < kPeakstormRemountSeekMinDelta,
-        isTrue,
-      );
+      expect(kAudioTrackResyncNudge < kPeakstormRemountSeekMinDelta, isTrue);
     });
   });
 
@@ -51,6 +42,53 @@ void main() {
           avoidUnsupportedAudio: false,
         )?.id,
         '1',
+      );
+    });
+
+    test('matches preferred language for next-episode binge', () {
+      final tracks = [
+        AudioTrack('1', 'English', 'en'),
+        AudioTrack('2', 'Japanese', 'ja'),
+      ];
+      expect(
+        pickBestAudioTrack(
+          audioTracks: tracks,
+          preferredAudioLang: 'Japanese',
+          avoidUnsupportedAudio: false,
+        )?.id,
+        '2',
+      );
+    });
+  });
+
+  group('shouldApplyPreferredAudio', () {
+    test('skips when auto audio off and preferred is None', () {
+      expect(
+        shouldApplyPreferredAudio(
+          audioPinned: true,
+          preferredAudioLang: 'None',
+        ),
+        isFalse,
+      );
+    });
+
+    test('applies preferred language even when auto audio is off', () {
+      expect(
+        shouldApplyPreferredAudio(
+          audioPinned: true,
+          preferredAudioLang: 'Japanese',
+        ),
+        isTrue,
+      );
+    });
+
+    test('applies when auto audio is on', () {
+      expect(
+        shouldApplyPreferredAudio(
+          audioPinned: false,
+          preferredAudioLang: 'None',
+        ),
+        isTrue,
       );
     });
   });
@@ -71,10 +109,7 @@ void main() {
     });
 
     test('false when current id exists in tracks', () {
-      final tracks = [
-        AudioTrack('1', null, 'en'),
-        AudioTrack('2', null, 'ja'),
-      ];
+      final tracks = [AudioTrack('1', null, 'en'), AudioTrack('2', null, 'ja')];
       expect(
         isStalePlayerAudioSelection(AudioTrack('2', null, 'ja'), tracks),
         isFalse,

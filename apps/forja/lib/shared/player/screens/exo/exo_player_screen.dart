@@ -236,6 +236,8 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
   bool _fitRemountDone = false;
   ExoTracksSnapshot _tracks = ExoTracksSnapshot.empty;
   bool _preferredSubtitleApplied = false;
+  bool _preferredAudioApplied = false;
+  bool _userPickedAudioThisSource = false;
 
   /// True after Media3 STATE_READY. Selecting text tracks (or soft-reloading
   /// sideloads) before ready races MergingMediaPeriod / ProgressiveMediaPeriod
@@ -616,6 +618,8 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
     final openGen = _fallbackGen;
     _opening = true;
     _preferredSubtitleApplied = false;
+    _preferredAudioApplied = false;
+    _userPickedAudioThisSource = false;
     _exoReady = false;
     _selectedExternalSubUrl = null;
     // A late batch belongs to one open — never attach it to the next one.
@@ -794,6 +798,7 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
         // Apply preferred text track only after READY — earlier selectTrack
         // races MergingMediaPeriod when sideloads are present (issue 132).
         unawaited(_maybeApplyPreferredSubtitle());
+        unawaited(_maybeApplyPreferredAudio());
         if (_selectedExternalSubUrl != null) {
           debugPrint(
             '[ExoPlayer] subtitle: READY, re-select pick '
@@ -902,6 +907,9 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
         // we have not locked a preference yet and playback is already ready.
         if (_exoReady && !_preferredSubtitleApplied) {
           unawaited(_maybeApplyPreferredSubtitle());
+        }
+        if (_exoReady && !_preferredAudioApplied) {
+          unawaited(_maybeApplyPreferredAudio());
         }
         if (_exoReady && _selectedExternalSubUrl != null) {
           unawaited(_selectSideloadedMatchingSelection(tracksFresh: true));
@@ -1423,6 +1431,8 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
   /// The user's online pick survives — the caller re-attaches its sideload.
   void _resetSubtitleStateForStreamSwitch() {
     _preferredSubtitleApplied = false;
+    _preferredAudioApplied = false;
+    _userPickedAudioThisSource = false;
     _exoReady = false;
     _lateSubsQueue = null;
     _lateSubsGen = -1;
@@ -1670,10 +1680,75 @@ class _ExoPlayerScreenState extends ConsumerState<ExoPlayerScreen>
       context: context,
       tracks: tracks,
       anchorContext: anchorContext,
-      onSelect: (id) =>
-          ExoPlayerBridge.selectTrack(_viewId, type: 'audio', trackId: id),
+      onSelect: (id) async {
+        ExoTrackInfo? track;
+        for (final t in tracks.audio) {
+          if (t.id == id) {
+            track = t;
+            break;
+          }
+        }
+        if (track != null) {
+          await rememberPreferredAudioLanguage(
+            language: track.language,
+            title: track.label,
+          );
+        }
+        _userPickedAudioThisSource = true;
+        _preferredAudioApplied = true;
+        await ExoPlayerBridge.selectTrack(_viewId, type: 'audio', trackId: id);
+      },
     );
     // TV: opener restored by playerMenuRestoreReturnFocus.
+  }
+
+  /// Settings preferred audio language on a fresh open / next episode (issue 538).
+  Future<void> _maybeApplyPreferredAudio() async {
+    if (_disposed || _preferredAudioApplied || _userPickedAudioThisSource) {
+      return;
+    }
+    if (!_exoReady) return;
+    final preferred = await SettingsService().getPreferredAudioLanguage();
+    if (_disposed || _preferredAudioApplied || _userPickedAudioThisSource) {
+      return;
+    }
+    if (!shouldApplyPreferredAudio(
+      audioPinned: _audioPinned,
+      preferredAudioLang: preferred,
+    )) {
+      _preferredAudioApplied = true;
+      return;
+    }
+    if (preferred == 'None' || preferred.isEmpty) {
+      _preferredAudioApplied = true;
+      return;
+    }
+    final audio = _tracks.audio;
+    if (audio.isEmpty) return;
+
+    ExoTrackInfo? match;
+    for (final t in audio) {
+      if (matchesPreferredLanguage(
+        preferred,
+        language: t.language,
+        title: t.label,
+      )) {
+        match = t;
+        break;
+      }
+    }
+    // No match yet — wait for a later tracksChanged (don't lock).
+    if (match == null) return;
+    _preferredAudioApplied = true;
+    if (match.selected) return;
+    await ExoPlayerBridge.selectTrack(
+      _viewId,
+      type: 'audio',
+      trackId: match.id,
+    );
+    debugPrint(
+      '[ExoPlayer] auto audio → ${match.label.isNotEmpty ? match.label : match.language}',
+    );
   }
 
   Future<void> _showSubtitlesMenu(BuildContext anchorContext) async {
